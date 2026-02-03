@@ -1,0 +1,323 @@
+#Poisson 
+# 1. Cargar librerías
+library(ggplot2)
+
+# 2. DATOS: Total de Casos Prevalentes (Suma Hombres + Mujeres)
+# Extraídos de tus archivos 039 (Sección B - YLD)
+datos_casos <- data.frame(
+  Anio = 2015:2024,
+  # Suma anual exacta de casos (Hombres + Mujeres)
+  Total_Casos = c(3965, 3854, 5244, 5916, 7816, 6163, 7401, 6659, 9160, 12736)
+)
+
+# 3. Generar el Gráfico de Tendencia (Número de Casos)
+ggplot(datos_casos, aes(x = Anio, y = Total_Casos)) +
+  
+  # A. Línea y Puntos de los Datos Reales
+  geom_line(color = "#8B0000", linewidth = 1.2) + # Rojo oscuro elegante
+  geom_point(color = "#B22222", size = 4, shape = 21, fill = "white", stroke = 2) +
+  
+  # B. Curva de Tendencia (Regresión de Poisson para Conteos)
+  # 'family = poisson' es estadísticamente lo correcto para conteos (números enteros)
+  geom_smooth(method = "glm", method.args = list(family = "poisson"), 
+              color = "#2F4F4F", linetype = "dashed", se = TRUE, alpha = 0.15) +
+  
+  # C. AJUSTES DE EJES (Lo que pediste)
+  # Forzar que aparezcan TODOS los años de 1 en 1
+  scale_x_continuous(breaks = seq(2015, 2024, 1)) +
+  
+  # Ajustar eje Y para que se vea el cero y tenga espacio arriba
+  scale_y_continuous(limits = c(0, 15000), breaks = seq(0, 15000, 2500), 
+                     labels = scales::comma) + # Pone separador de miles (ej. 10,000)
+  
+  # D. Etiquetas
+  labs(
+    title = "Tendencia del Número Total de Casos de Esclerosis Sistémica",
+    subtitle = "Colombia (2015-2024) - Casos Prevalentes Identificados",
+    x = "Año de Estudio",
+    y = "Número Total de Pacientes",
+    caption = "Fuente: Estimación basada en registros SISPRO (RIPS). Modelo de regresión de Poisson."
+  ) +
+  
+  # E. Tema Visual (Estilo Paper Q1)
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5, size = 16),
+    plot.subtitle = element_text(hjust = 0.5, color = "gray30", margin = margin(b = 10)),
+    axis.text.x = element_text(angle = 45, hjust = 1, color = "black", face = "bold"), # Años inclinados
+    axis.text.y = element_text(color = "black"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_line(color = "gray90", linetype = "dotted"),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+
+# 4. Guardar
+ggsave("Tendencia_Casos_Totales_2015_2024.png", width = 10, height = 6, dpi = 300)
+
+# ==============================================================================
+# ANÁLISIS DE SENSIBILIDAD PROBABILÍSTICO (MONTECARLO) - ESCLEROSIS SISTÉMICA
+# Cumplimiento STROBE/GREET - Incertidumbre de Parámetros
+# ==============================================================================
+
+# 1. Cargar librerías
+library(ggplot2)
+library(dplyr)
+library(scales)
+
+# 2. Configuración de la Simulación
+set.seed(123)      # Para reproducibilidad (que siempre dé lo mismo)
+n_sim <- 10000     # Número de iteraciones (10 mil es estándar Q1)
+
+# ------------------------------------------------------------------------------
+# 3. Definición de Parámetros de Entrada (Tus datos reales)
+# ------------------------------------------------------------------------------
+
+# A. Tasa de Prevalencia (Total Casos / Población)
+# Usamos tu Tasa Cruda promedio (aprox 20 por 100.000)
+# Asumimos un Error Estándar (SE) del 10% si no se conoce, típico en epidemiología.
+tasa_base <- 19.64 
+se_tasa <- tasa_base * 0.10 
+
+# B. Pesos de Discapacidad (DW) - Distribución Beta
+# Escenario Leve/Moderado (Limitada)
+dw_limitada_mean <- 0.39
+dw_limitada_sd   <- 0.1  # Incertidumbre estándar GBD
+
+# Escenario Severo (Difusa)
+dw_difusa_mean   <- 0.75
+dw_difusa_sd     <- 0.1
+
+# C. Proporción de Casos (Mezcla Clínica)
+# ¿Qué % de tus pacientes son Severos (Difusos)?
+# Literatura dice aprox 25% difusa / 75% limitada, pero hay incertidumbre.
+prop_severa_mean <- 0.25
+prop_severa_sd   <- 0.05 
+
+# ------------------------------------------------------------------------------
+# 4. Funciones Auxiliares (Método de Momentos para Dist. Beta y LogNormal)
+# ------------------------------------------------------------------------------
+# Convertir Media/SD a parámetros Alpha/Beta (para DWs)
+get_beta_params <- function(mu, sd) {
+  var <- sd^2
+  alpha <- ((1 - mu) / var - 1 / mu) * mu^2
+  beta <- alpha * (1 / mu - 1)
+  return(list(alpha = alpha, beta = beta))
+}
+
+# Convertir Media/SD a parámetros LogMean/LogSD (para Tasas positivas)
+get_lognorm_params <- function(mu, sd) {
+  location <- log(mu^2 / sqrt(sd^2 + mu^2))
+  shape <- sqrt(log(1 + (sd^2 / mu^2)))
+  return(list(meanlog = location, sdlog = shape))
+}
+
+# ------------------------------------------------------------------------------
+# 5. Ejecución de Montecarlo
+# ------------------------------------------------------------------------------
+
+# Generar parámetros para las distribuciones
+params_tasa <- get_lognorm_params(tasa_base, se_tasa)
+params_dw_lim <- get_beta_params(dw_limitada_mean, dw_limitada_sd)
+params_dw_dif <- get_beta_params(dw_difusa_mean, dw_difusa_sd)
+params_prop <- get_beta_params(prop_severa_mean, prop_severa_sd)
+
+# Crear Dataframe con 10,000 escenarios posibles
+simulacion <- data.frame(
+  id = 1:n_sim,
+  
+  # 1. Simular Tasa de Prevalencia (Log-Normal para asegurar >0)
+  tasa_sim = rlnorm(n_sim, params_tasa$meanlog, params_tasa$sdlog),
+  
+  # 2. Simular Pesos de Discapacidad (Beta, acotada 0-1)
+  dw_lim_sim = rbeta(n_sim, params_dw_lim$alpha, params_dw_lim$beta),
+  dw_dif_sim = rbeta(n_sim, params_dw_dif$alpha, params_dw_dif$beta),
+  
+  # 3. Simular la Proporción de Severidad (Beta)
+  prop_severa_sim = rbeta(n_sim, params_prop$alpha, params_prop$beta)
+)
+
+# CÁLCULO DEL MODELO: Peso Compuesto * Tasa
+# DW_Ponderado = (%Severos * DW_Severo) + (%Leves * DW_Leve)
+simulacion <- simulacion %>%
+  mutate(
+    dw_compuesto = (prop_severa_sim * dw_dif_sim) + ((1 - prop_severa_sim) * dw_lim_sim),
+    
+    # Carga Estimada (DALYs aproximados asumiendo YLD domina)
+    # Ajustamos la tasa base por el ratio del nuevo DW respecto al base
+    # Formula simplificada: Tasa_Sim * (DW_Compuesto / DW_Base_Original)
+    # O más directo: Asumimos que la Tasa_Sim son YLDs potenciales
+    carga_final = tasa_sim * (dw_compuesto / 0.39) 
+    # Nota: El 0.39 es el divisor para normalizar si tu tasa original ya incluía ese peso.
+    # Si 'tasa_sim' es prevalencia bruta, la fórmula es: Prevalencia * DW.
+    # Vamos a usar: Carga = Prevalencia_Simulada * Peso_Simulado
+    # (Asumiendo que tu tasa de 19.64 eran DALYs calculados con 0.39)
+    # Entonces recuperamos la Prevalencia Pura:
+  )
+
+# Corrección Metodológica:
+# Tu input (19.64) son DALYs. Recuperemos la Prevalencia Implícita aproximada.
+prevalencia_implícita <- tasa_base / 0.39 # Aprox 50 casos por 100k
+# Ahora sí, calculamos DALYs estocásticos:
+simulacion$dalys_finales <- (rlnorm(n_sim, get_lognorm_params(prevalencia_implícita, prevalencia_implícita*0.1)$meanlog, get_lognorm_params(prevalencia_implícita, prevalencia_implícita*0.1)$sdlog)) * simulacion$dw_compuesto
+
+# ------------------------------------------------------------------------------
+# 6. Resultados e Intervalos de Incertidumbre (UI 95%)
+# ------------------------------------------------------------------------------
+UI_95 <- quantile(simulacion$dalys_finales, probs = c(0.025, 0.5, 0.975))
+
+print(paste("Estimación Central (Mediana):", round(UI_95[2], 2)))
+print(paste("Intervalo de Incertidumbre 95%:", round(UI_95[1], 2), "-", round(UI_95[3], 2)))
+
+# ------------------------------------------------------------------------------
+# 7. Visualización (Gráfico de Densidad) - Estilo Q1
+# ------------------------------------------------------------------------------
+ggplot(simulacion, aes(x = dalys_finales)) +
+  
+  # Curva de densidad
+  geom_density(fill = "#4682B4", alpha = 0.4, color = "#003366", size = 1) +
+  
+  # Líneas del Intervalo de Incertidumbre
+  geom_vline(xintercept = UI_95[1], linetype = "dashed", color = "firebrick", size = 0.8) +
+  geom_vline(xintercept = UI_95[3], linetype = "dashed", color = "firebrick", size = 0.8) +
+  geom_vline(xintercept = UI_95[2], linetype = "solid", color = "black", size = 1) +
+  
+  # Etiquetas de texto
+  annotate("text", x = UI_95[2], y = 0.01, label = paste0("Mediana: ", round(UI_95[2], 1)), vjust = -1, fontface="bold") +
+  annotate("text", x = UI_95[1], y = 0.02, label = paste0("LI 95%: ", round(UI_95[1], 1)), hjust = 1.1, color = "firebrick") +
+  annotate("text", x = UI_95[3], y = 0.02, label = paste0("LS 95%: ", round(UI_95[3], 1)), hjust = -0.1, color = "firebrick") +
+  
+  # Estilo
+  labs(
+    title = "Análisis de Sensibilidad Probabilístico (Montecarlo)",
+    subtitle = "Distribución de la Carga de Enfermedad (10.000 iteraciones)",
+    x = "Tasa de DALYs por 100.000 habitantes",
+    y = "Densidad de Probabilidad",
+    caption = "Nota: Simulación considerando incertidumbre en prevalencia, pesos de discapacidad y mezcla de fenotipos."
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    axis.text = element_text(size = 11)
+  )
+
+# Guardar
+ggsave("Montecarlo_Sensitivity_Analysis.png", width = 8, height = 5, dpi = 300)
+
+import geopandas as gpd
+import pandas as pd
+import matplotlib.pyplot as plt
+import requests
+import io
+
+# --- 1. Datos de Tasas (Proporcionados por ti) ---
+data = {
+    'Departamento': ['Antioquia', 'Bogotá D.C.', 'Risaralda', 'Quindío', 'Santander', 'Valle del Cauca', 'Cundinamarca', 'Nariño', 'Huila', 'Meta', 'Tolima', 'Caldas', 'Boyacá', 'San Andrés', 'Norte de Santander', 'Sucre', 'Atlántico', 'Córdoba', 'Arauca', 'Magdalena', 'Casanare', 'Bolívar', 'Cesar', 'Caquetá', 'Putumayo', 'La Guajira', 'Chocó', 'Guaviare', 'Amazonas', 'Vaupés', 'Cauca', 'Guainía', 'Vichada'],
+    'Tasa_Base_039': [697.7, 276.4, 223.8, 188.3, 148.5, 147.8, 122.5, 114.3, 104.4, 103.6, 100.7, 99.8, 93.9, 91.5, 72.0, 66.7, 62.0, 59.0, 57.7, 56.2, 54.7, 54.6, 35.6, 35.3, 27.9, 25.7, 20.2, 17.3, 15.2, 10.7, 10.0, 3.6, 0.002],
+    'Tasa_Severa_075': [1344.4, 531.5, 430.4, 362.1, 285.6, 284.2, 235.6, 219.3, 200.8, 199.2, 193.6, 191.9, 180.6, 176.0, 138.4, 128.3, 119.2, 113.5, 111.0, 108.1, 105.2, 105.0, 68.4, 68.0, 53.7, 49.4, 38.9, 33.3, 29.2, 20.6, 19.3, 6.9, 0.004]
+}
+df_rates = pd.DataFrame(data)
+
+# --- 2. Cargar el Mapa de Colombia (GeoJSON) ---
+# Usamos una URL pública y confiable para el mapa de departamentos.
+shapefile_url = "/content/colombia.geo.json"
+
+try:
+    print("Cargando el mapa de Colombia desde el archivo local...")
+    gdf_colombia = gpd.read_file(shapefile_url)
+    print("Mapa cargado correctamente.")
+except Exception as e:
+    print(f"Error al leer el mapa local: {e}")
+    exit()
+
+# --- 3. Limpieza y Unión de Datos ---
+# Estandarizar nombres para que coincidan con los del GeoJSON
+name_mapping = {
+    'ANTIOQUIA': 'Antioquia',
+    'ATLANTICO': 'Atlántico',
+    'SANTAFE DE BOGOTA D.C': 'Bogotá D.C.',
+    'BOLIVAR': 'Bolívar',
+    'BOYACA': 'Boyacá',
+    'CALDAS': 'Caldas',
+    'CAQUETA': 'Caquetá',
+    'CAUCA': 'Cauca',
+    'CESAR': 'Cesar',
+    'CORDOBA': 'Córdoba',
+    'CUNDINAMARCA': 'Cundinamarca',
+    'CHOCO': 'Chocó',
+    'HUILA': 'Huila',
+    'MAGDALENA': 'Magdalena',
+    'META': 'Meta',
+    'NARIÑO': 'Nariño',
+    'QUINDIO': 'Quindío',
+    'RISARALDA': 'Risaralda',
+    'SANTANDER': 'Santander',
+    'SUCRE': 'Sucre',
+    'TOLIMA': 'Tolima',
+    'ARAUCA': 'Arauca',
+    'CASANARE': 'Casanare',
+    'PUTUMAYO': 'Putumayo',
+    'AMAZONAS': 'Amazonas',
+    'GUAINIA': 'Guainía',
+    'GUAVIARE': 'Guaviare',
+    'VAUPES': 'Vaupés',
+    'VICHADA': 'Vichada',
+    'ARCHIPIELAGO DE SAN ANDRES PROVIDENCIA Y SANTA CATALINA': 'San Andrés',
+    'VALLE DEL CAUCA': 'Valle del Cauca',
+    'NORTE DE SANTANDER': 'Norte de Santander',
+    'LA GUAJIRA': 'La Guajira'
+}
+
+gdf_colombia['NOMBRE_DPT'] = gdf_colombia['NOMBRE_DPT'].replace(name_mapping)
+
+# Unir los datos geográficos con tus tasas
+gdf_merged = gdf_colombia.merge(df_rates, left_on='NOMBRE_DPT', right_on='Departamento', how='left')
+# Rellenar con 0 los departamentos sin datos (ej. San Andrés si no cruza bien)
+gdf_merged[['Tasa_Base_039', 'Tasa_Severa_075']] = gdf_merged[['Tasa_Base_039', 'Tasa_Severa_075']].fillna(0)
+
+# --- 4. Crear los Mapas Comparativos ---
+# Definir la paleta de colores (similar a la de tu ejemplo)
+colormap = 'Reds' # Cambiado a 'Reds' para un rojo más intenso en valores altos
+
+# CLAVE: Definir una escala de colores COMÚN para ambos mapas.
+# Esto es fundamental para que la comparación visual sea válida.
+# Usamos el valor mínimo (0) y un máximo que cubra el valor más alto de ambos escenarios.
+vmin = 0
+vmax = gdf_merged[['Tasa_Base_039', 'Tasa_Severa_075']].max().max() * 1.05 # Ajustado para que el color más intenso sea más visible
+
+# Crear la figura con dos sub-gráficos lado a lado
+fig, axes = plt.subplots(1, 2, figsize=(20, 10))
+
+# --- Mapa 1: Escenario Leve-Moderado (0.39) ---
+ax1 = axes[0]
+gdf_merged.plot(column='Tasa_Base_039',
+                cmap=colormap,
+                linewidth=0.8,
+                ax=ax1,
+                edgecolor='0.8',
+                vmin=vmin, vmax=vmax, # ¡Usar la escala común!
+                legend=True,
+                legend_kwds={'label': "Tasa de DALYs por 100.000 hab", 'orientation': "vertical", 'shrink': 0.7})
+ax1.set_title('Escenario Leve-Moderado (DW=0.39)', fontsize=16, fontweight='bold')
+ax1.set_axis_off() # Ocultar ejes
+
+# --- Mapa 2: Escenario Severo (0.75) ---
+ax2 = axes[1]
+gdf_merged.plot(column='Tasa_Severa_075',
+                cmap=colormap,
+                linewidth=0.8,
+                ax=ax2,
+                edgecolor='0.8',
+                vmin=vmin, vmax=vmax, # ¡Usar la misma escala común!
+                legend=True,
+                legend_kwds={'label': "Tasa de DALYs por 100.000 hab", 'orientation': "vertical", 'shrink': 0.7})
+ax2.set_title('Escenario Severo (DW=0.75)', fontsize=16, fontweight='bold')
+ax2.set_axis_off() # Ocultar ejes
+
+# Añadir un título global
+plt.suptitle('Comparación Geográfica de la Carga de Enfermedad por Escenario de Severidad', fontsize=20, fontweight='bold', y=0.95)
+
+# Guardar y mostrar
+plt.tight_layout(rect=[0, 0.03, 1, 0.95]) # Ajustar para el título global
+plt.savefig('mapas_comparativos_final.png', dpi=300, bbox_inches='tight')
+print("Imagen 'mapas_comparativos_final.png' generada exitosamente.")
+plt.show()
